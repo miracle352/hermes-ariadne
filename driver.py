@@ -299,10 +299,16 @@ def play(cassette_path: str | Path, opts: PlayOptions | None = None) -> PlayResu
     if not recorded_first_contact:
         # The recording came from an install with history; a scratch home has none, and Hermes would
         # add its first-contact note. One offline warm-up turn makes the install "not new" first.
-        (ctl_dir / runtime.CONTROL_FILE).write_text(json.dumps({"mode": "warmup"}), encoding="utf-8")
-        stub.armed = False
-        drive_session(opts.hermes_python, env, str(run_dir), ["ariadne warm-up"], opts.turn_timeout)
-        stub.armed = True
+        # The home it leaves behind depends only on the Hermes install and the config, so it is
+        # kept and copied into later replays instead of starting Hermes twice every time.
+        key = None if opts.clone_home else warm_key(opts, cfg_text, port, surface)
+        if not (key and restore_warm(key, scratch, port)):
+            (ctl_dir / runtime.CONTROL_FILE).write_text(json.dumps({"mode": "warmup"}), encoding="utf-8")
+            stub.armed = False
+            drive_session(opts.hermes_python, env, str(run_dir), ["ariadne warm-up"], opts.turn_timeout)
+            stub.armed = True
+            if key:
+                save_warm(key, scratch, port)
 
     control = {"mode": "fork" if opts.fork_at else "replay", "cassette": str(Path(cassette_path).resolve()),
                "report": str(report), "live_path": str(run_dir / "live.jsonl"), "run_id": stamp, "fork_at": opts.fork_at, "live_tools": opts.live_tools,
@@ -513,3 +519,69 @@ def _run_turn(client: RpcClient, sid: str, text: str, timeout: float, errors: li
 
     got = _wait(client, done, timeout, errors)
     return got if isinstance(got, str) else None
+
+
+# ---------------------------------------------------------------- warm-up reuse
+
+# What a warm-up leaves in a home that belongs to the run, not to the install: never reused.
+_WARM_SKIP = {"plugins", "plugin-data", "logs", "runtime", "backups", "sessions"}
+_WARM_SKIP_SUFFIX = (".lock",)
+_WARM_KEEP = 8
+
+
+def warm_key(opts: PlayOptions, cfg_text: str, port: int, surface: str) -> str | None:
+    if os.environ.get("ARIADNE_NO_WARM_CACHE"):
+        return None
+    import hashlib
+    from .compare import hermes_version
+    try:
+        py = str(Path(opts.hermes_python).resolve())
+        version = hermes_version(opts.hermes_python)
+    except Exception:
+        return None
+    if version == "unknown":
+        return None
+    parts = [py, version, runtime._plugin_version(), surface, cfg_text.replace(f"127.0.0.1:{port}", "127.0.0.1:PORT"),
+             json.dumps(sorted(opts.extra_plugins)), json.dumps(sorted(opts.extra_env.items()))]
+    return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:24]
+
+
+def _warm_dir(key: str) -> Path:
+    return runtime.data_dir() / "warm" / key
+
+
+def save_warm(key: str, scratch: Path, port: int) -> None:
+    final = _warm_dir(key)
+    if final.exists():
+        return
+    tmp = final.parent / f".{key}-{os.getpid()}-{os.urandom(2).hex()}"
+    try:
+        def skip(folder: str, names: list[str]) -> set[str]:
+            top = Path(folder) == scratch
+            return {n for n in names if (top and n in _WARM_SKIP) or n.endswith(_WARM_SKIP_SUFFIX)}
+        shutil.copytree(scratch, tmp, ignore=skip, symlinks=True)
+        cfg = tmp / "config.yaml"
+        if cfg.is_file():
+            cfg.write_text(cfg.read_text(encoding="utf-8").replace(f"127.0.0.1:{port}", "127.0.0.1:{{ARIADNE_PORT}}"), encoding="utf-8")
+        os.replace(tmp, final)
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
+    # One saved home per Hermes install and config; keep the newest few.
+    saved = sorted((p for p in final.parent.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in saved[_WARM_KEEP:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def restore_warm(key: str, scratch: Path, port: int) -> bool:
+    src = _warm_dir(key)
+    if not (src / "config.yaml").is_file():
+        return False
+    try:
+        shutil.copytree(src, scratch, symlinks=True, dirs_exist_ok=True)
+        cfg = scratch / "config.yaml"
+        cfg.write_text(cfg.read_text(encoding="utf-8").replace("127.0.0.1:{{ARIADNE_PORT}}", f"127.0.0.1:{port}"), encoding="utf-8")
+        return True
+    except OSError:
+        return False

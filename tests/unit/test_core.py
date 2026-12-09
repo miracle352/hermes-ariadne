@@ -328,3 +328,24 @@ def test_upgrade_reports_cache_breaks_only_the_new_hermes_adds():
     [hit] = up.new_cache_breaks(live(a, b), live(a, b_broken))
     assert hit["call"] == 2 and 0 < hit["share"] <= 1
     assert up.new_cache_breaks(live(a, b_broken), live(a, b_broken)) == []
+
+
+def test_warm_home_is_saved_once_and_restored_with_the_new_port(tmp_path, monkeypatch):
+    driver = importlib.import_module(f"{pkg}.driver")
+    runtime = importlib.import_module(f"{pkg}.runtime")
+    monkeypatch.setattr(runtime, "data_dir", lambda: tmp_path / "data")
+    home = tmp_path / "home"
+    for rel, text in {"config.yaml": "base_url: http://127.0.0.1:5001/v1\n", "state.db": "rows",
+                      "SOUL.md": "soul", "logs/agent.log": "log", "plugins/x/p.py": "", "gateway.lock": ""}.items():
+        (home / rel).parent.mkdir(parents=True, exist_ok=True)
+        (home / rel).write_text(text)
+    driver.save_warm("k1", home, 5001)
+    saved = tmp_path / "data" / "warm" / "k1"
+    assert (saved / "state.db").is_file() and (saved / "SOUL.md").is_file()
+    assert not (saved / "logs").exists() and not (saved / "plugins").exists() and not (saved / "gateway.lock").exists()
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    assert driver.restore_warm("k1", fresh, 6002)
+    assert (fresh / "config.yaml").read_text() == "base_url: http://127.0.0.1:6002/v1\n"
+    assert (fresh / "state.db").read_text() == "rows"
+    assert not driver.restore_warm("missing", tmp_path / "other", 1)

@@ -161,6 +161,11 @@ separately too.
   closed local port, and model calls go to a local stand-in that reports any call that reaches it.
 - **Child processes.** `play`, `compare`, `bisect` and `fork` start Hermes
   (`python -m tui_gateway.entry`) as a child process and talk to it over its JSON-RPC protocol.
+- **Warm-up homes.** A recording made on an install with history replays after one offline
+  warm-up turn, so Hermes does not treat the throwaway home as brand new. The home that turn
+  leaves behind is kept in `plugin-data/ariadne/warm/` (the newest 8, keyed by Hermes version and
+  config) and copied into later replays, which roughly halves their time. Set
+  `ARIADNE_NO_WARM_CACHE=1` to warm up every time.
 - **Reads outside its own data.** `play` copies this profile's `config.yaml` (with credential-
   looking keys removed), `SOUL.md`, `memories/` and `skills/` into a throwaway home so the replay
   sees the same context. It never reads `.env`, `auth.json` or any other credential store.
