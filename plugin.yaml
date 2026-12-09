@@ -1,5 +1,5 @@
 name: ariadne
-version: 0.1.0
+version: 0.2.0
 manifest_version: 2
 api_version: 1
 description: Record any Hermes session and replay it offline with no model, no network and no tokens, to find what changed between Hermes versions.
