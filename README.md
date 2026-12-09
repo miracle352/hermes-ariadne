@@ -37,7 +37,8 @@ SAFE TO UPDATE: 4 same, 0 changed, 0 broken  (114 s, offline replays)
 ```
 
 When something changes it says what: tools added or removed, tool arguments changed, different
-instructions, more model calls, a different final reply, or a hook promise that broke. Your own
+instructions, more model calls, a different final reply, a hook promise that broke, or a prompt
+cache that the new version stops reusing (so the same session costs more). Your own
 Hermes is never touched. In Desktop it is the first tab of the Ariadne page; in chat,
 `/ariadne update` shows the last result. The install step is the only part that uses the
 network (git and the package index); the first check takes a few minutes, later ones reuse it.
@@ -48,6 +49,17 @@ network (git and the package index); the first check takes a few minutes, later 
 
 **Check an upgrade before you trust it.** Replay your own sessions on a new Hermes build. Same
 requests means nothing changed for you.
+
+**See where your prompt cache breaks.** Providers bill a repeated prompt prefix at a fraction of
+the price. If Hermes or a plugin edits something early in the prompt between model calls (a tool
+schema, a line of the system prompt, an old message), everything after it is billed in full
+again. `cache` checks each recorded model call against the one before it and names the call and
+the change; the Desktop page marks it on the timeline. No model, no network.
+
+```
+hermes ariadne cache              # your 10 newest recordings
+hermes ariadne cache latest
+```
 
 **Compare two installs.** `compare` replays one cassette on two Hermes installs side by side, so
 anything that differs between the machines cancels out.
@@ -117,6 +129,7 @@ hermes ariadne export --fork <fork run dir> --prefer forked --out pairs.jsonl
 | `record on \| off \| status` | turn recording on or off for this profile |
 | `list` | list cassettes |
 | `show <id>` | print a cassette's turns, model calls and tool calls |
+| `cache [<id>] [--last N] [--json]` | find model calls where the prompt cache stops being reused |
 | `play <id>` | replay offline and report every difference |
 | `compare <id> --a PY --b PY` | replay on two installs and diff them |
 | `bisect <id> --repo DIR --python PY --good REF [--bad REF]` | find the first commit that changed the replay |

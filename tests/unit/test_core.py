@@ -289,3 +289,42 @@ def test_compare_numbers_the_model_call_that_changed():
     out = compare.diff_live([call("same"), call("old")], [call("same"), call("new")])
     changed = [c for c in out if c["kind"] == "model_request"]
     assert [c["n"] for c in changed] == [2]
+
+
+def _calls(*reqs):
+    return [{"kind": "llm", "task_id": "t", "request": r} for r in reqs]
+
+
+def test_cache_audit_finds_where_the_prefix_breaks():
+    cache = importlib.import_module(f"{pkg}.cache")
+    tools = {"read_file": {"name": "read_file", "d": "x"}, "terminal": {"name": "terminal"}}
+    base = {"model": "m", "tools": tools, "system": ["You are Hermes."],
+            "messages": [{"role": "user", "content": "hi"}]}
+    grow = {**base, "messages": base["messages"] + [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "more"}]}
+    assert cache.audit(_calls(base, grow))["breaks"] == []
+    # a moving Anthropic cache breakpoint is not a break
+    moved = {**grow, "messages": [{"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]}] + grow["messages"][1:]}
+    base_blocks = {**base, "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]}
+    assert cache.audit(_calls(base_blocks, moved))["breaks"] == []
+    edited_sys = {**grow, "system": ["You are Hermes. Today is Tuesday."]}
+    [b] = cache.audit(_calls(base, edited_sys))["breaks"]
+    assert b["section"] == "system" and b["call"] == 2 and b["lost_chars"] > 0
+    reordered = {**grow, "tools": {"terminal": tools["terminal"], "read_file": tools["read_file"]}}
+    assert cache.audit(_calls(base, reordered))["breaks"][0]["detail"] == "tool order changed"
+    edited_msg = {**grow, "messages": [{"role": "user", "content": "hi (edited)"}] + grow["messages"][1:]}
+    assert "earlier message #1 (user)" in cache.audit(_calls(base, edited_msg))["breaks"][0]["detail"]
+    # a compaction between calls rewrites history on purpose
+    events = _calls(base) + [{"kind": "compaction"}] + _calls(edited_msg)
+    assert cache.audit(events)["breaks"] == []
+
+
+def test_upgrade_reports_cache_breaks_only_the_new_hermes_adds():
+    up = importlib.import_module(f"{pkg}.upgrade")
+    a = {"model": "m", "tools": {}, "system": ["S"], "messages": [{"role": "user", "content": "hi"}]}
+    b = {**a, "messages": a["messages"] + [{"role": "user", "content": "more"}]}
+    b_broken = {**b, "system": ["S changed"]}
+    live = lambda *r: [{"kind": "llm", "agent": "main", "request": x} for x in r]
+    assert up.new_cache_breaks(live(a, b), live(a, b)) == []
+    [hit] = up.new_cache_breaks(live(a, b), live(a, b_broken))
+    assert hit["call"] == 2 and 0 < hit["share"] <= 1
+    assert up.new_cache_breaks(live(a, b_broken), live(a, b_broken)) == []

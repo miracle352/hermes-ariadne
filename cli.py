@@ -23,6 +23,11 @@ def setup_argparse(parser: argparse.ArgumentParser) -> None:
     show = subs.add_parser("show", help="Summarise a cassette")
     show.add_argument("cassette", help="Cassette id, a unique prefix, a path, or `latest`")
 
+    ca = subs.add_parser("cache", help="Find where a session stops reusing its prompt cache")
+    ca.add_argument("cassette", nargs="?", default=None, help="Cassette id, a unique prefix, a path, or `latest` (default: the 10 newest)")
+    ca.add_argument("--last", type=int, default=10, help="How many recent cassettes to check when none is named")
+    ca.add_argument("--json", action="store_true", help="Print the result as JSON")
+
     play = subs.add_parser("play", help="Replay a cassette offline and report every difference")
     play.add_argument("cassette", help="Cassette id, a unique prefix, a path, or `latest`")
     play.add_argument("--hermes-python", default=sys.executable,
@@ -120,6 +125,8 @@ def handle(args: argparse.Namespace) -> int:
         return _cmd_list()
     if cmd == "show":
         return _cmd_show(resolve(args.cassette))
+    if cmd == "cache":
+        return _cmd_cache(args)
     if cmd == "play":
         return _cmd_play(args)
     if cmd == "compare":
@@ -164,6 +171,29 @@ def _cmd_list() -> int:
         print(f"  {tape.id}  turns={len(tape.turns()):<3} model_calls={len(tape.of('llm')):<3} "
               f"tools={len(tape.of('tool')):<3} {tape.header.get('model','')[:28]:<28} {first[:50]}")
     return 0
+
+
+def _cmd_cache(args: argparse.Namespace) -> int:
+    from . import cache
+    paths = [resolve(args.cassette)] if args.cassette else list(cas.iter_dir(runtime.cassette_dir()))[:max(args.last, 1)]
+    if not paths:
+        print("No cassettes yet. Turn recording on with `hermes ariadne record on`.")
+        return 0
+    results, broken = [], 0
+    for path in paths:
+        try:
+            tape = cas.load(path)
+        except cas.CassetteError as exc:
+            print(f"  ! {path.name}: {exc}")
+            continue
+        res = cache.audit(tape.events)
+        broken += bool(res["breaks"])
+        results.append({"cassette": tape.id, **res})
+        if not args.json:
+            print(cache.render(res, tape.id))
+    if args.json:
+        print(json.dumps(results, indent=2))
+    return 1 if broken else 0
 
 
 def _cmd_show(path: Path) -> int:

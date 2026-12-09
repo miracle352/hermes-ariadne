@@ -447,7 +447,9 @@ function nodeLabel(e) {
     case 'turn':
       return e.text
     case 'llm':
-      return `model call #${e.call}${e.elapsed_ms ? ` · ${e.elapsed_ms} ms recorded` : ''}`
+      return `model call #${e.call}${e.elapsed_ms ? ` · ${e.elapsed_ms} ms recorded` : ''}${
+        e.cache_break ? ` · prompt cache lost: ${e.cache_break} (${Math.round((e.cache_lost || 0) * 100)}% resent)` : ''
+      }`
     case 'tool':
       return `${e.tool}  ${e.args || ''}`
     case 'aux':
@@ -591,7 +593,7 @@ function Detail({ id }) {
   if (!q.data) {
     return h('div', { className: 'ar-panel' }, h(DecodeText, { loop: true, text: 'unwinding the thread…' }))
   }
-  const { summary, timeline } = q.data
+  const { summary, timeline, cache } = q.data
   const expected = summary.model_calls + summary.tools
   const served = Object.keys(results).length
   const running = mine && job.state === 'running'
@@ -608,7 +610,12 @@ function Detail({ id }) {
         { style: { minWidth: 0 } },
         h('div', { className: 'ar-eyebrow ar-mono' }, `${summary.platform || 'session'} · ${summary.model || 'model'} · ${summary.id}`),
         h('div', { className: 'ar-h2 ar-display' }, short(summary.first_message || summary.id, 80)),
-        h('div', { className: 'ar-chips' }, ['turns', 'model_calls', 'tools', 'subagents', 'compactions'].filter(k => summary[k]).map(k => h('span', { className: 'ar-chip', key: k }, h('b', null, summary[k]), ` ${k.replace('_', ' ')}`)))
+        h('div', { className: 'ar-chips' }, ['turns', 'model_calls', 'tools', 'subagents', 'compactions'].filter(k => summary[k]).map(k => h('span', { className: 'ar-chip', key: k }, h('b', null, summary[k]), ` ${k.replace('_', ' ')}`)),
+          cache && cache.checked > 0 && h('span', {
+            className: 'ar-chip', key: 'cache',
+            style: cache.breaks ? { color: 'var(--ui-red)' } : null,
+            title: 'Whether each model call reuses the previous prompt, so the provider can serve it from cache'
+          }, cache.breaks ? h('b', null, `${cache.breaks} prompt cache break${cache.breaks === 1 ? '' : 's'}`) : 'prompt cache stable'))
       ),
       h(
         'div',

@@ -158,6 +158,8 @@ async def cassette(cid: str):
     cas = _mod("cassette")
     path = _cassette_path(cid)
     tape = cas.load(path)
+    audit = _mod("cache").audit(tape.events)
+    broke_at = {b["seq"]: b for b in audit["breaks"]}
     timeline = []
     for e in tape.events:
         k = e.get("kind")
@@ -169,6 +171,10 @@ async def cassette(cid: str):
             item["call"] = e.get("api_call_count")
             item["elapsed_ms"] = e.get("elapsed_ms")
             item["model"] = e.get("model")
+            if e.get("seq") in broke_at:
+                b = broke_at[e.get("seq")]
+                item["cache_break"] = b["detail"]
+                item["cache_lost"] = round(b["lost_chars"] / b["prompt_chars"], 3) if b["prompt_chars"] else 0
         elif k == "tool":
             item["tool"] = e.get("tool_name")
             item["args"] = _text(e.get("args"))[:200]
@@ -180,7 +186,8 @@ async def cassette(cid: str):
             item["child"] = e.get("child_session_id")
         timeline.append(item)
     header = {k: v for k, v in tape.header.items() if k != "config_snapshot"}
-    return {"summary": _summary(path), "header": header, "timeline": timeline}
+    cache = {"checked": audit["checked"], "breaks": len(audit["breaks"])}
+    return {"summary": _summary(path), "header": header, "timeline": timeline, "cache": cache}
 
 
 def _runs_in(folder: str) -> list[dict[str, Any]]:

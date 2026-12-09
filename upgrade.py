@@ -315,6 +315,7 @@ class CassetteCheck:
     new_violations: list[dict[str, Any]] = field(default_factory=list)
     changes: list[dict[str, Any]] = field(default_factory=list)
     minor: bool = False              # only wording changed
+    cache_breaks: list[dict[str, Any]] = field(default_factory=list)  # new places the prompt cache is lost
 
 
 def _violations(result: driver.PlayResult | None) -> list[dict[str, Any]]:
@@ -323,6 +324,17 @@ def _violations(result: driver.PlayResult | None) -> list[dict[str, Any]]:
 
 def _problems(result: driver.PlayResult | None) -> list[dict[str, Any]]:
     return [e for e in (result.events if result else []) if e.get("type") == "plugin_problem"]
+
+
+def new_cache_breaks(current: list[dict[str, Any]] | None, new: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Cache breaks the new Hermes adds: the same model call stays cached on the Hermes you run now."""
+    from . import cache
+    before = {(b["agent"], b["call"]) for b in cache.audit(current or [])["breaks"]}
+    out = []
+    for b in cache.audit(new or [])["breaks"]:
+        if (b["agent"], b["call"]) not in before:
+            out.append({**b, "share": b["lost_chars"] / b["prompt_chars"] if b["prompt_chars"] else 0.0})
+    return out
 
 
 def check_one(path: Path, current_py: str, new_py: str, plugins: list[Path] | None = None) -> CassetteCheck:
@@ -338,6 +350,10 @@ def check_one(path: Path, current_py: str, new_py: str, plugins: list[Path] | No
         if ch["kind"] == "replay_error":
             ch["side"] = "new" if ch.get("side") == "new" else "current"
     reasons = explain(cmp.changes, cmp.a.live, cmp.b.live)
+    cache_new = new_cache_breaks(cmp.a.live, cmp.b.live)
+    for b in cache_new:
+        reasons.append(f"Costs more to run: from model call #{b['call']} the prompt cache is lost "
+                       f"({b['detail']}), so {b['share']:.0%} of each prompt is billed again in full.")
     for v in new_v:
         reasons.append(f"Breaks a promise plugins rely on: {v.get('promise') or v.get('rule')}.")
     before = {p.get("line", "")[:160] for p in _problems(cmp.a.result)}
@@ -367,8 +383,9 @@ def check_one(path: Path, current_py: str, new_py: str, plugins: list[Path] | No
         row = CassetteCheck(path.name.removesuffix(cas.SUFFIX), title, "unchecked", reasons[:1], new_v, cmp.changes)
         return row
     broken = bool(new_v) or bool(new_errors)
-    verdict = "broken" if broken else ("changed" if cmp.changes else "same")
-    row = CassetteCheck(path.name.removesuffix(cas.SUFFIX), title, verdict, reasons, new_v, cmp.changes)
+    verdict = "broken" if broken else ("changed" if cmp.changes or cache_new else "same")
+    row = CassetteCheck(path.name.removesuffix(cas.SUFFIX), title, verdict, reasons, new_v, cmp.changes,
+                        cache_breaks=cache_new)
     row.minor = verdict == "changed" and all(r.startswith(MINOR) for r in reasons)
     return row
 
