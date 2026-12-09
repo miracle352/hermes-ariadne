@@ -105,6 +105,20 @@ def _safe(ref: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", ref)[:60]
 
 
+def python_for(src: Path) -> str:
+    """The Python to build a Hermes checkout with: the one running now, unless that Hermes only
+    declares its dependencies for a newer one (``foo==1.0; python_version >= '3.14'``)."""
+    here = (sys.version_info[0], sys.version_info[1])
+    try:
+        text = (src / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return f"{here[0]}.{here[1]}"
+    floors = [tuple(int(x) for x in m) for m in re.findall(r"python_version\s*>=\s*['\"](\d+)\.(\d+)['\"]", text)]
+    need = max(floors, default=here)
+    best = max(here, need)
+    return f"{best[0]}.{best[1]}"
+
+
 def install(ref: str, progress: Progress = _quiet, max_age_hours: float = 6.0) -> tuple[Path, str]:
     """Install Hermes ``ref`` into a throwaway env; returns (python, commit)."""
     root = runtime.data_dir() / "hermes" / _safe(ref)
@@ -126,17 +140,33 @@ def install(ref: str, progress: Progress = _quiet, max_age_hours: float = 6.0) -
     # Releases carry their version; main and other refs work it out from the release tags with
     # `git describe`, so they need history and tags (commits only: --filter=tree:0), not depth 1.
     shallow = ["--depth", "1"] if _RELEASE.search("refs/tags/" + ref) else ["--filter=tree:0"]
+    def clone(args: list[str]) -> None:
+        # A dropped connection can leave half a clone behind: start clean and try once more.
+        for attempt in (1, 2):
+            _rmtree(src)
+            try:
+                _run(["git", "clone", "--quiet", *args, REPO, str(src)])
+                return
+            except RuntimeError:
+                if attempt == 2:
+                    raise
+
     try:
-        _run(["git", "clone", "--quiet", *shallow, "--branch", ref, REPO, str(src)])
+        _run(["git", "ls-remote", "--exit-code", REPO, ref])
+        named = True
     except RuntimeError:  # a commit sha, not a branch or tag
-        _run(["git", "clone", "--quiet", "--filter=blob:none", REPO, str(src)])
+        named = False
+    if named:
+        clone([*shallow, "--branch", ref])
+    else:
+        clone(["--filter=tree:0"])
         _run(["git", "checkout", "--quiet", ref], cwd=src)
     commit = _run(["git", "rev-parse", "HEAD"], cwd=src).strip()
     progress({"stage": "install", "note": "installing its pinned dependencies"})
     req = root / "requirements.txt"
     _run([uv, "export", "--quiet", "--frozen", "--no-hashes", "--no-emit-project",
           "--extra", "anthropic", "-o", str(req)], cwd=src)
-    _run([uv, "venv", "--quiet", str(venv), "--python", f"{sys.version_info.major}.{sys.version_info.minor}"])
+    _run([uv, "venv", "--quiet", str(venv), "--python", python_for(src)])
     env = dict(os.environ, VIRTUAL_ENV=str(venv))
     for args in (["-r", str(req)], ["-e", str(src)]):
         out = subprocess.run([uv, "pip", "install", "--quiet", "--no-deps", "--python", str(py), *args],
@@ -450,6 +480,76 @@ def run(to: str = "release", cassettes: list[Path] | None = None, limit: int = 5
     (out / f"{stamp}--{_safe(label)}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     progress({"stage": "done", "result": {k: v for k, v in result.items() if k != "sessions"}})
     return result
+
+
+COMMIT_URL = "https://github.com/NousResearch/hermes-agent/commit/"
+
+
+def _has_commit(src: Path, ref: str) -> bool:
+    return subprocess.run(["git", "-C", str(src), "cat-file", "-e", f"{ref}^{{commit}}"],
+                          capture_output=True).returncode == 0
+
+
+def find_commit(cassette: str | Path, result: dict[str, Any] | None = None,
+                progress: Progress = _quiet) -> dict[str, Any]:
+    """Name the Hermes commit that changed a session the last upgrade check flagged.
+
+    Bisects between the Hermes you run now and the version the check installed, inside that
+    install's own checkout (so nothing new is downloaded but the commit history and the files
+    of the commits it visits). Your own Hermes is never touched.
+    """
+    from . import bisector
+    result = result or latest_result()
+    if not result or not result.get("target") or result.get("same_version"):
+        raise RuntimeError("run an upgrade check first (`hermes ariadne upgrade-check`)")
+    ref = str(result["target"])
+    root = runtime.data_dir() / "hermes" / _safe(ref)
+    src, py = root / "src", _venv_python(root / "venv")
+    if not (src / ".git").exists() or not py.is_file():
+        raise RuntimeError(f"Hermes {ref} is not installed here; run the upgrade check again (`--to {ref}`)")
+    rel, cur_commit, _ = compare.version_parts(str(result.get("current") or ""))
+    good = cur_commit or rel
+    if not good:
+        raise RuntimeError(f"cannot tell which commit the Hermes you run is on ({result.get('current')})")
+    bad = str(result.get("target_commit") or "HEAD")
+    progress({"stage": "history", "note": "fetching Hermes's commit history"})
+    if (src / ".git" / "shallow").exists():
+        _run(["git", "fetch", "--quiet", "--filter=tree:0", "--unshallow", "--tags", "origin"], cwd=src)
+    if not _has_commit(src, good):
+        _run(["git", "fetch", "--quiet", "--filter=tree:0", "--tags", "origin"], cwd=src)
+        if not _has_commit(src, good):
+            subprocess.run(["git", "-C", str(src), "fetch", "--quiet", "--filter=tree:0", "origin", good], capture_output=True)
+    if not _has_commit(src, good):
+        raise RuntimeError(f"the commit you run ({good}) is not in Hermes's public history, so there is nothing to search")
+    names = set(result.get("plugins") or [])
+    plugins = [str(p) for p in user_plugins() if p.name in names or driver._plugin_name(p) in names]
+    opts = driver.PlayOptions(quiet=True, extra_plugins=plugins)
+    r = bisector.bisect(cassette, src, str(py), good, bad, opts=opts,
+                        log=lambda m: progress({"stage": "bisect", "note": m.strip()}))
+    out = {**r.to_json(), "target": ref, "cassette_id": Path(cassette).name.removesuffix(cas.SUFFIX),
+           "url": COMMIT_URL + r.first_bad if r.first_bad else None, "finished": time.time()}
+    folder = runtime.data_dir() / "upgrade" / "commits"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{out['cassette_id']}.json").write_text(json.dumps(out, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    return out
+
+
+def found_commits() -> dict[str, dict[str, Any]]:
+    folder = runtime.data_dir() / "upgrade" / "commits"
+    out = {}
+    for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            out[f.stem] = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def render_commit(found: dict[str, Any]) -> str:
+    head = f"Ariadne · which commit changed {found.get('cassette_id')}  ({found.get('candidates')} commits, {len(found.get('steps') or [])} replays)"
+    if not found.get("first_bad"):
+        return head + "\n  No commit changed it: the session replays the same on both ends of the range."
+    return head + f"\n  {found['first_bad'][:12]}  {found.get('subject')}\n  {found.get('url')}"
 
 
 def latest_result() -> dict[str, Any] | None:

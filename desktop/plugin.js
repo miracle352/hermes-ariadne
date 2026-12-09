@@ -164,6 +164,9 @@ const CSS = `
 .ar-uptitle{font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ar-reasons{margin:8px 0 0 34px;padding:0;list-style:none;font-size:12.5px;color:var(--ui-text-secondary);line-height:1.6}
 .ar-reasons li::before{content:'— ';color:var(--ui-text-quaternary)}
+.ar-find{margin:10px 0 0 34px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px}
+.ar-find a{color:var(--ui-accent);text-decoration:none}
+.ar-find a:hover{text-decoration:underline}
 @media (max-width:860px){.ar-up-head{grid-template-columns:1fr}.ar-up-ctl{align-items:flex-start}.ar-up-verdict{grid-template-columns:1fr}}
 @keyframes ar-rise{to{opacity:1;transform:none}}
 @keyframes ar-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -367,7 +370,7 @@ const fmtVal = v => (v === undefined ? '∅' : typeof v === 'string' ? v : JSON.
 // --------------------------------------------------------------------------- data
 
 const KEY = ['plugin:ariadne']
-const API_VERSION = 2 // must match dashboard/plugin_api.py
+const API_VERSION = 3 // must match dashboard/plugin_api.py
 const useStatus = () => useQuery({ queryKey: [...KEY, 'status'], queryFn: () => rest('/status'), refetchInterval: 10000, retry: 1 })
 const useCassettes = () => useQuery({ queryKey: [...KEY, 'cassettes'], queryFn: () => rest('/cassettes'), refetchInterval: 15000, retry: 1 })
 
@@ -779,7 +782,42 @@ const VERDICT = {
   broken: { word: 'Don’t update yet', tone: 'bad', line: 'A session failed or a promise plugins rely on broke on the new Hermes.' }
 }
 
-function UpgradeRow({ row, i }) {
+function FindCommit({ row, target, finder, found, busy, onFind }) {
+  const hit = found && found.target === target ? found : null
+  const mine = finder && finder.cassette === row.cassette
+  if (mine && finder.state === 'running') {
+    return h(
+      'div',
+      { className: 'ar-find ar-note ar-mono' },
+      h('span', null, `Searching Hermes's history · ${short(finder.note || 'starting', 90)}`),
+      h(Elapsed, { since: finder.started })
+    )
+  }
+  if (hit) {
+    return h(
+      'div',
+      { className: 'ar-find' },
+      hit.first_bad
+        ? h(
+            'span',
+            null,
+            'Changed by ',
+            h('a', { className: 'ar-mono', href: hit.url, rel: 'noreferrer', target: '_blank' }, hit.first_bad.slice(0, 10)),
+            ` · ${short(hit.subject, 90)}`,
+            h('span', { className: 'ar-note ar-mono' }, ` (${hit.candidates} commits, ${(hit.steps || []).length} replays)`)
+          )
+        : h('span', { className: 'ar-note' }, 'No single commit changed it between the two versions.')
+    )
+  }
+  return h(
+    'div',
+    { className: 'ar-find' },
+    h(Button, { disabled: busy, onClick: () => onFind(row.cassette), size: 'sm', variant: 'outline' }, 'Find the commit'),
+    mine && finder.state === 'failed' && h('span', { className: 'ar-note', style: { color: 'var(--ui-red)' } }, short(finder.error, 160))
+  )
+}
+
+function UpgradeRow({ row, i, commit }) {
   const [open, setOpen] = useState(false)
   const diffs = (row.changes || []).filter(c => c.kind === 'model_request').flatMap(c => c.diffs || [])
   const mark = row.verdict === 'same' ? '=' : row.verdict === 'broken' ? '!' : row.verdict === 'unchecked' ? '?' : '~'
@@ -794,6 +832,7 @@ function UpgradeRow({ row, i }) {
       h('span', { className: 'ar-note ar-mono' }, row.verdict === 'same' ? 'same' : row.verdict === 'unchecked' ? 'not checked' : row.minor ? 'wording' : row.verdict)
     ),
     row.reasons && row.reasons.length > 0 && h('ul', { className: 'ar-reasons' }, row.reasons.map((r, k) => h('li', { key: k }, r))),
+    commit && (row.verdict === 'changed' || row.verdict === 'broken') && h(FindCommit, { row, ...commit, found: (commit.found || {})[row.cassette] }),
     open && diffs.length > 0 && h(Diff, { diffs })
   )
 }
@@ -816,6 +855,11 @@ function UpgradeCheck() {
     queryFn: () => rest('/upgrade'),
     refetchInterval: q => (q.state.data && q.state.data.job && q.state.data.job.state === 'running' ? 1500 : false)
   })
+  const finder = useQuery({
+    queryKey: [...KEY, 'upgrade-commit'],
+    queryFn: () => rest('/upgrade/commit'),
+    refetchInterval: q => (q.state.data && q.state.data.job && q.state.data.job.state === 'running' ? 1500 : false)
+  })
   const [picked, setTo] = useState(null)
   const onLatest = !!(targets.data && targets.data.on_latest_release)
   const to = picked || (onLatest ? 'main' : 'release')
@@ -829,6 +873,19 @@ function UpgradeCheck() {
   const v = result ? (result.same_version ? 'uptodate' : result.minor ? 'minor' : result.verdict) : null
   const info = v && VERDICT[v]
   const rows = running ? job.rows || [] : (result && result.sessions) || []
+  const fjob = (finder.data && finder.data.job) || {}
+  const findCommit = async cassette => {
+    try {
+      await rest('/upgrade/commit', { body: { cassette }, method: 'POST' })
+      haptic('tap')
+      qc.invalidateQueries({ queryKey: [...KEY, 'upgrade-commit'] })
+    } catch (err) {
+      host.notify({ kind: 'error', message: String(err.message || err) })
+    }
+  }
+  const commit = result && !running && !result.same_version
+    ? { target: result.target, finder: fjob, found: finder.data && finder.data.found, busy: fjob.state === 'running', onFind: findCommit }
+    : null
   const start = async () => {
     try {
       await rest('/upgrade', { body: { to }, method: 'POST' })
@@ -911,7 +968,7 @@ function UpgradeCheck() {
           )
         )
       ),
-    rows.length > 0 && h('div', { className: 'ar-uprows' }, rows.map((r, i) => h(UpgradeRow, { i, key: r.cassette + i, row: r }))),
+    rows.length > 0 && h('div', { className: 'ar-uprows' }, rows.map((r, i) => h(UpgradeRow, { commit, i, key: r.cassette + i, row: r }))),
     onLatest && to === 'release' && h('div', { className: 'ar-note', style: { marginTop: 14 } }, `You are already on the newest release (${t.release}). Pick main to see what the next update would change.`),
     !running && !result && h('div', { className: 'ar-note', style: { marginTop: 18 } }, 'Checks your 5 newest recordings. The first check also downloads that Hermes once (a few minutes); later checks reuse it.')
   )

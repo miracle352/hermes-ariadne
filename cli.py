@@ -84,7 +84,13 @@ def setup_argparse(parser: argparse.ArgumentParser) -> None:
     up.add_argument("--limit", type=int, default=5, help="How many of your newest recordings to check (default 5)")
     up.add_argument("--workers", type=int, default=2, help="Sessions to check at the same time (default 2)")
     up.add_argument("--no-plugins", action="store_true", help="Replay without loading your installed plugins")
+    up.add_argument("--find-commit", action="store_true",
+                    help="If a session changed, also find the Hermes commit that changed it")
     up.add_argument("--json", action="store_true")
+
+    fc = subs.add_parser("find-commit", help="Find the Hermes commit that changed a session in the last upgrade check")
+    fc.add_argument("cassette", nargs="?", default=None, help="Cassette id (default: the first changed session)")
+    fc.add_argument("--json", action="store_true")
 
     parser.set_defaults(func=handle)
 
@@ -139,6 +145,8 @@ def handle(args: argparse.Namespace) -> int:
         return _cmd_export(args)
     if cmd == "upgrade-check":
         return _cmd_upgrade(args)
+    if cmd == "find-commit":
+        return _cmd_find_commit(args.cassette, args.json)
     print("usage: hermes ariadne {record,list,show,play} ...")
     return 2
 
@@ -279,7 +287,36 @@ def _cmd_upgrade(args: argparse.Namespace) -> int:
 
     result = upgrade.run(args.to, tapes, args.limit, say, with_plugins=not args.no_plugins, workers=args.workers)
     print(json.dumps(result, indent=2, default=str) if args.json else "\n" + upgrade.render(result))
+    if args.find_commit and result["verdict"] in ("changed", "broken"):
+        if not args.json:
+            print()
+        _cmd_find_commit(None, args.json, result)
     return {"safe": 0, "changed": 1, "broken": 2, "unchecked": 3}[result["verdict"]]
+
+
+def _cmd_find_commit(ref: str | None, as_json: bool, result: dict[str, Any] | None = None) -> int:
+    from . import upgrade
+    result = result or upgrade.latest_result()
+    if not result:
+        print("ariadne find-commit: run `hermes ariadne upgrade-check` first")
+        return 2
+    if ref is None:
+        flagged = [s for s in result.get("sessions") or [] if s.get("verdict") in ("changed", "broken")]
+        if not flagged:
+            print("ariadne find-commit: the last upgrade check found no changed session")
+            return 0
+        ref = flagged[0]["cassette"]
+
+    def say(ev: dict[str, Any]) -> None:
+        if not as_json and ev.get("note"):
+            print(f"· {ev['note']}", flush=True)
+    try:
+        found = upgrade.find_commit(resolve(ref), result, say)
+    except Exception as exc:
+        print(f"ariadne find-commit: {exc}")
+        return 2
+    print(json.dumps(found, indent=2, ensure_ascii=False, default=str) if as_json else upgrade.render_commit(found))
+    return 1 if found.get("first_bad") else 0
 
 
 def _cmd_export(args: argparse.Namespace) -> int:

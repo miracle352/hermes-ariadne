@@ -21,7 +21,7 @@ router = APIRouter()
 
 # Bumped whenever the routes the Desktop page needs change, so the page can tell a backend that
 # is still running old code (the plugin updated, the backend did not restart) from a missing one.
-API_VERSION = 2
+API_VERSION = 3
 
 PKG_DIR = Path(__file__).resolve().parent.parent
 
@@ -417,3 +417,45 @@ async def upgrade_start(body: dict):
 
     threading.Thread(target=body_, name="ariadne-upgrade", daemon=True).start()
     return UPGRADE
+
+
+# ----------------------------------------------------------------------------- which commit
+
+FINDER: dict[str, Any] = {"state": "idle"}
+
+
+@router.get("/upgrade/commit")
+async def commit_status():
+    return {"job": FINDER, "found": _mod("upgrade").found_commits()}
+
+
+@router.post("/upgrade/commit")
+async def commit_start(body: dict):
+    up = _mod("upgrade")
+    cid = str(body.get("cassette") or "")
+    if not cid:
+        raise HTTPException(400, "name the session to search")
+    path = _cassette_path(cid)
+    with _LOCK:
+        if FINDER.get("state") == "running" or UPGRADE.get("state") == "running" or any(j.state == "running" for j in JOBS.values()):
+            raise HTTPException(409, "a check or replay is already running")
+        FINDER.clear()
+        FINDER.update(state="running", cassette=cid, started=time.time(), note="starting")
+
+    def progress(ev: dict[str, Any]) -> None:
+        if ev.get("note"):
+            FINDER["note"] = ev["note"]
+        _broadcast("upgrade.commit", dict(FINDER))
+
+    def body_() -> None:
+        try:
+            FINDER["result"] = up.find_commit(path, None, progress)
+            FINDER["state"] = "done"
+        except Exception as exc:  # shown on the page
+            FINDER["state"], FINDER["error"] = "failed", f"{exc}"
+        FINDER["finished"] = time.time()
+        _broadcast("upgrade.commit", dict(FINDER))
+
+    threading.Thread(target=body_, name="ariadne-find-commit", daemon=True).start()
+    return FINDER
+

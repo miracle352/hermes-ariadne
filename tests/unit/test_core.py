@@ -370,3 +370,12 @@ def test_warm_key_follows_the_home_contents_but_not_the_port(tmp_path, monkeypat
     assert driver.warm_key(opts, tmp_path / "a", 5001, "desktop") != a
     monkeypatch.setenv("ARIADNE_NO_WARM_CACHE", "1")
     assert driver.warm_key(opts, tmp_path / "a", 5001, "tui") is None
+
+
+def test_new_hermes_is_built_with_the_python_its_dependencies_need(tmp_path, monkeypatch):
+    up = importlib.import_module(f"{pkg}.upgrade")
+    monkeypatch.setattr(sys, "version_info", (3, 11, 0, "final", 0))
+    (tmp_path / "pyproject.toml").write_text('dependencies = ["a==1; python_version >= \'3.14\'", "b==2"]\n')
+    assert up.python_for(tmp_path) == "3.14"
+    (tmp_path / "pyproject.toml").write_text('dependencies = ["b==2"]\n')
+    assert up.python_for(tmp_path) == "3.11"

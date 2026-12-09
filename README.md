@@ -43,6 +43,23 @@ Hermes is never touched. In Desktop it is the first tab of the Ariadne page; in 
 `/ariadne update` shows the last result. The install step is the only part that uses the
 network (git and the package index); the first check takes a few minutes, later ones reuse it.
 
+When a session changed, Ariadne can name the Hermes commit that changed it. It searches the
+history between the Hermes you run and the one it just installed, inside that install's own
+checkout, by replaying the session at the midpoints:
+
+```
+hermes ariadne upgrade-check --to main --find-commit
+hermes ariadne find-commit                # the first changed session of the last check
+```
+
+```
+Ariadne · which commit changed refusal  (358 commits, 10 replays)
+  abc83288017c  fix(agent): point users at the /undo escape when a chat is safety-filter locked
+  https://github.com/NousResearch/hermes-agent/commit/abc83288017c978554b2082c6d206262cc5416f1
+```
+
+In Desktop, each changed session has a **Find the commit** button.
+
 ![The upgrade check in Hermes Desktop](docs/screenshots/upgrade.png)
 
 ## What you can do with it
@@ -131,6 +148,8 @@ hermes ariadne export --fork <fork run dir> --prefer forked --out pairs.jsonl
 | `show <id>` | print a cassette's turns, model calls and tool calls |
 | `cache [<id>] [--last N] [--json]` | find model calls where the prompt cache stops being reused |
 | `play <id>` | replay offline and report every difference |
+| `upgrade-check [--to REF] [--find-commit]` | replay your newest sessions on a newer Hermes before you update |
+| `find-commit [<id>]` | name the Hermes commit that changed a session in the last upgrade check |
 | `compare <id> --a PY --b PY` | replay on two installs and diff them |
 | `bisect <id> --repo DIR --python PY --good REF [--bad REF]` | find the first commit that changed the replay |
 | `fork <id> --at N \| --at-turn K [--prompt TEXT] [--live-tools]` | live model from a recorded point |
