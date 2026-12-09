@@ -56,8 +56,12 @@ class BisectResult:
                 "steps": [s.__dict__ for s in self.steps], "changes": self.changes}
 
 
-def _replay_live(cassette: Path, python: str, opts: driver.PlayOptions) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+def _replay_live(cassette: Path, python: str, opts: driver.PlayOptions,
+                 repo: Path | None = None) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     o = driver.PlayOptions(**{**opts.__dict__, "hermes_python": python})
+    if repo is not None:
+        # Every commit is a different Hermes behind the same interpreter: never share a warm-up home.
+        o.extra_env = {**o.extra_env, "ARIADNE_HERMES_COMMIT": _git(repo, "rev-parse", "HEAD")}
     res = driver.play(cassette, o)
     return compare._load_live(res), res.errors, res.replies
 
@@ -80,7 +84,7 @@ def bisect(cassette: str | Path, repo: str | Path, python: str, good: str, bad: 
 
     def at(sha: str) -> tuple[list[dict[str, Any]], list[str], list[str]]:
         _git(repo, "checkout", "-q", "--detach", sha)
-        return _replay_live(cassette, python, opts)
+        return _replay_live(cassette, python, opts, repo)
 
     try:
         log(f"baseline: replaying on good {good_sha[:10]}")

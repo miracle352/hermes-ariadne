@@ -349,3 +349,24 @@ def test_warm_home_is_saved_once_and_restored_with_the_new_port(tmp_path, monkey
     assert (fresh / "config.yaml").read_text() == "base_url: http://127.0.0.1:6002/v1\n"
     assert (fresh / "state.db").read_text() == "rows"
     assert not driver.restore_warm("missing", tmp_path / "other", 1)
+
+
+def test_warm_key_follows_the_home_contents_but_not_the_port(tmp_path, monkeypatch):
+    driver = importlib.import_module(f"{pkg}.driver")
+    compare = importlib.import_module(f"{pkg}.compare")
+    monkeypatch.setattr(compare, "hermes_version", lambda py: "Hermes Agent v0.23.1")
+    monkeypatch.delenv("ARIADNE_NO_WARM_CACHE", raising=False)
+    opts = driver.PlayOptions(hermes_python=sys.executable)
+    def home(name, port, soul):
+        h = tmp_path / name
+        (h / "plugins" / "ariadne").mkdir(parents=True)
+        (h / "config.yaml").write_text(f"base_url: http://127.0.0.1:{port}/v1\n")
+        (h / "SOUL.md").write_text(soul)
+        return h
+    a = driver.warm_key(opts, home("a", 5001, "soul"), 5001, "tui")
+    b = driver.warm_key(opts, home("b", 6002, "soul"), 6002, "tui")
+    c = driver.warm_key(opts, home("c", 7003, "other soul"), 7003, "tui")
+    assert a and a == b and a != c
+    assert driver.warm_key(opts, tmp_path / "a", 5001, "desktop") != a
+    monkeypatch.setenv("ARIADNE_NO_WARM_CACHE", "1")
+    assert driver.warm_key(opts, tmp_path / "a", 5001, "tui") is None

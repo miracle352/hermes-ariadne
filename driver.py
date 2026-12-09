@@ -301,7 +301,7 @@ def play(cassette_path: str | Path, opts: PlayOptions | None = None) -> PlayResu
         # add its first-contact note. One offline warm-up turn makes the install "not new" first.
         # The home it leaves behind depends only on the Hermes install and the config, so it is
         # kept and copied into later replays instead of starting Hermes twice every time.
-        key = None if opts.clone_home else warm_key(opts, cfg_text, port, surface)
+        key = warm_key(opts, scratch, port, surface)
         if not (key and restore_warm(key, scratch, port)):
             (ctl_dir / runtime.CONTROL_FILE).write_text(json.dumps({"mode": "warmup"}), encoding="utf-8")
             stub.armed = False
@@ -529,7 +529,8 @@ _WARM_SKIP_SUFFIX = (".lock",)
 _WARM_KEEP = 8
 
 
-def warm_key(opts: PlayOptions, cfg_text: str, port: int, surface: str) -> str | None:
+def warm_key(opts: PlayOptions, scratch: Path, port: int, surface: str) -> str | None:
+    """Identify what a warm-up depends on: the Hermes install and everything in the home before it."""
     if os.environ.get("ARIADNE_NO_WARM_CACHE"):
         return None
     import hashlib
@@ -541,9 +542,22 @@ def warm_key(opts: PlayOptions, cfg_text: str, port: int, surface: str) -> str |
         return None
     if version == "unknown":
         return None
-    parts = [py, version, runtime._plugin_version(), surface, cfg_text.replace(f"127.0.0.1:{port}", "127.0.0.1:PORT"),
-             json.dumps(sorted(opts.extra_plugins)), json.dumps(sorted(opts.extra_env.items()))]
-    return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:24]
+    h = hashlib.sha256()
+    for part in (py, version, runtime._plugin_version(), surface,
+                 json.dumps(sorted(opts.extra_plugins)), json.dumps(sorted(opts.extra_env.items()))):
+        h.update(part.encode() + b"\x00")
+    try:
+        for f in sorted(p for p in scratch.rglob("*") if p.is_file()):
+            rel = f.relative_to(scratch)
+            if rel.parts[0] in ("plugins", "plugin-data"):
+                continue
+            data = f.read_bytes()
+            if rel == Path("config.yaml"):
+                data = data.replace(f"127.0.0.1:{port}".encode(), b"127.0.0.1:PORT")
+            h.update(str(rel.as_posix()).encode() + b"\x00" + hashlib.sha256(data).digest())
+    except OSError:
+        return None
+    return h.hexdigest()[:24]
 
 
 def _warm_dir(key: str) -> Path:
