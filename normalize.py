@@ -220,13 +220,22 @@ _SKILLS_SECTION = re.compile(r"\n*## Skills\n[\s\S]*?<available_skills/>[\s\S]*?
 _SECTION_MARK = "\x00skills-section\x00"
 
 
+def _map_text(part: Any, fn) -> Any:
+    """Apply fn to the prompt text in a system part: a plain string, or a list of content
+    blocks as Anthropic Messages sends it ({"type": "text", "text": ..., "cache_control": ...})."""
+    if isinstance(part, str):
+        return fn(part)
+    if isinstance(part, list):
+        return [_map_text(p, fn) for p in part]
+    if isinstance(part, dict) and isinstance(part.get("text"), str):
+        return {**part, "text": fn(part["text"])}
+    return part
+
+
 def split_environment(system: list[Any], provider_substituted: bool = False) -> tuple[list[Any], dict[str, Any]]:
-    core: list[Any] = []
     env: dict[str, Any] = {"skills": [], "lines": []}
-    for part in system or []:
-        if not isinstance(part, str):
-            core.append(part)
-            continue
+
+    def split(part: str) -> str:
         for block in _SKILLS_BLOCK.findall(part):
             env["skills"].extend(sorted(line.strip() for line in block.splitlines()
                                         if line.strip().startswith("- ")))
@@ -241,8 +250,9 @@ def split_environment(system: list[Any], provider_substituted: bool = False) -> 
         # The lines themselves are compared in environment_delta; where they sat, and whether a
         # side has a line the other lacks (a toolchain line on one machine only), is not Hermes's.
         text = re.sub(r"[ \t]*<environment/>[ \t]*", "", text)
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        core.append(text)
+        return re.sub(r"\n{3,}", "\n\n", text)
+
+    core = [_map_text(part, split) for part in system or []]
     return core, env
 
 
@@ -252,9 +262,8 @@ def settle_skills(rec_core: list[Any], rec_env: dict[str, Any],
     both = "skills_section" in rec_env and "skills_section" in live_env
 
     def fix(core: list[Any], env: dict[str, Any]) -> list[Any]:
-        sep = "\n\n"
-        return [part.replace(_SECTION_MARK, env["skills_section"] if both else sep) if isinstance(part, str) else part
-                for part in core]
+        put = env["skills_section"] if both else "\n\n"
+        return [_map_text(part, lambda t: t.replace(_SECTION_MARK, put)) for part in core]
 
     return fix(rec_core, rec_env), fix(live_core, live_env)
 

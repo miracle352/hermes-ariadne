@@ -125,14 +125,14 @@ def diff_live(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> list[dict[str
     lb = [e for e in b if e.get("kind") == "llm"]
     if len(la) != len(lb):
         out.append({"kind": "model_call_count", "a": len(la), "b": len(lb)})
-    for ea, eb in zip(la, lb):
+    for n, (ea, eb) in enumerate(zip(la, lb), 1):
         ra, rb = ea.get("request") or {}, eb.get("request") or {}
-        ca, ea = normalize.split_environment(ra.get("system") or [])
-        cb, eb = normalize.split_environment(rb.get("system") or [])
-        ca, cb = normalize.settle_skills(ca, ea, cb, eb)
+        ca, enva = normalize.split_environment(ra.get("system") or [])
+        cb, envb = normalize.split_environment(rb.get("system") or [])
+        ca, cb = normalize.settle_skills(ca, enva, cb, envb)
         diffs = normalize.diff({**ra, "system": ca}, {**rb, "system": cb})
         if diffs:
-            out.append({"kind": "model_request", "n": ea.get("n"),
+            out.append({"kind": "model_request", "n": n,
                         "sections": sorted({normalize.section_of(d["path"]) for d in diffs}), "diffs": diffs})
     ta = [(e.get("tool_name"), json.dumps(e.get("args"), sort_keys=True)) for e in a if e.get("kind") == "tool"]
     tb = [(e.get("tool_name"), json.dumps(e.get("args"), sort_keys=True)) for e in b if e.get("kind") == "tool"]

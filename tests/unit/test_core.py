@@ -269,3 +269,23 @@ def test_an_environment_line_on_one_side_only_is_not_drift():
     ca, _ = normalize.split_environment([a])
     cb, _ = normalize.split_environment([b])
     assert ca == cb, (ca, cb)
+
+
+def test_anthropic_system_blocks_split_like_plain_text():
+    def blocks(day, host):
+        return [{"type": "text", "text": "Intro."},
+                {"type": "text", "text": f"Conversation started: {day}\nHost: {host}\n\nYou are in the TUI.",
+                 "cache_control": {"type": "ephemeral"}}]
+    ca, ea = normalize.split_environment([blocks("Monday", "Linux")])
+    cb, eb = normalize.split_environment([blocks("Tuesday", "Windows")])
+    assert ca == cb, (ca, cb)
+    assert ca[0][1]["cache_control"] == {"type": "ephemeral"}
+    assert "Host: Linux" in ea["lines"] and "Host: Windows" in eb["lines"]
+
+
+def test_compare_numbers_the_model_call_that_changed():
+    compare = importlib.import_module(f"{pkg}.compare")
+    call = lambda text: {"kind": "llm", "request": {"system": [text], "messages": [], "tools": {}}}
+    out = compare.diff_live([call("same"), call("old")], [call("same"), call("new")])
+    changed = [c for c in out if c["kind"] == "model_request"]
+    assert [c["n"] for c in changed] == [2]
